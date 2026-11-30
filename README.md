@@ -1,3 +1,4 @@
+![Telemetry Demo](demo.png)
 #  eBPF-Powered Semantic Packet Telemetry
 
 This project bridges the gap between low-level Linux kernel networking and modern Local AI (SLMs). It uses `bpftrace` to hook into TCP retransmissions in real-time, feeds the metadata to a local AI model (via Ollama), and generates a plain-English hypothesis about network anomalies.
