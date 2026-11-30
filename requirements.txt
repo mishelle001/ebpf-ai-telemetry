@@ -1,0 +1,2 @@
+# No external Python packages required! Uses standard library only.
+# Ensure you have bpftrace and Ollama installed on your system.
