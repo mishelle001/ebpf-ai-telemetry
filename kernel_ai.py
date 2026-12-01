@@ -19,8 +19,8 @@ def ask_local_ai(summary_text):
         "http://localhost:11434/api/generate",
         data=json.dumps({"model": "qwen2.5:1.5b", "prompt": prompt, "stream": False,
             "options": {
-                "temperature": 0.1,  # Pro-tip: Lower temperature = more factual, less creative
-                "num_predict": 50    # Pro-tip: Keep the answer short and punchy
+                "temperature": 0.1,  # Lower temperature = more factual, less creative
+                "num_predict": 50    # Keep the answer short and punchy
             }
 }).encode(),
         headers={"Content-Type": "application/json"}

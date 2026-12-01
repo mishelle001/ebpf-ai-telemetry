@@ -1,35 +1,94 @@
-![Telemetry Demo](demo.png)
-#  eBPF-Powered Semantic Packet Telemetry
+# eBPF Semantic Packet Telemetry & MCP Server
 
-This project bridges the gap between low-level Linux kernel networking and modern Local AI (SLMs). It uses `bpftrace` to hook into TCP retransmissions in real-time, feeds the metadata to a local AI model (via Ollama), and generates a plain-English hypothesis about network anomalies.
+This project connects low-level Linux kernel networking telemetry to AI assistants. It uses eBPF (via `bpftrace`) to monitor TCP retransmissions in real time and exposes those diagnostics through a Model Context Protocol (MCP) server over `stdio`.
 
-##  How it Works
-1. **Fast Path (Kernel):** An eBPF script hooks `tcp:tcp_retransmit_skb` and counts retransmissions per process and destination IP every 5 seconds.
-2. **Decision Logic (Python):** A Python script parses the JSON output. If it detects a spike (>= 3 retries), it formats the data.
-3. **Slow Path (AI):** It sends the structured data to a local quantized model (`qwen2.5:1.5b`) running on Ollama, asking for a concise, plain-English explanation of the anomaly.
+It consists of two parts:
+1. **Local AI Chat Script (`kernel_ai.py`):** A standalone Python script that feeds live kernel telemetry into a local Ollama model (`qwen2.5:1.5b`) for plain-English diagnostics.
+2. **MCP Server (`telemetry_mcp_server.py`):** A `FastMCP` server over `stdio` that lets MCP clients—such as Claude Desktop or MCP Inspector—query live kernel and socket state on demand.
 
-##  Prerequisites
-You must have the following installed on your Linux machine:
-* `bpftrace` (`sudo apt install bpftrace`)
-* `ollama` (with the `qwen2.5:1.5b` model pulled)
+## Proof of Concept
 
-##  How to Run
-1. Cache your sudo password:
+### 1. Autonomous Diagnosis via Claude Desktop (MCP)
+Claude Desktop connected to the MCP server, calling `get_retransmit_spikes` during simulated packet loss and recognizing that `swapper/0` represents the kernel's idle/timer context handling the TCP retransmission timer.
+
+![Claude Desktop analyzing eBPF data](mcpdemo3.png)
+
+### 2. MCP Inspector UI
+The server exposes five diagnostic tools (`get_retransmit_spikes`, `inspect_tcp_sockets`, `check_interface_stats`, `query_retransmit_history`, and `simulate_loss_test`) for interactive browser testing.
+
+![MCP Inspector Tools](mcpdemo1.png)
+
+### 3. Local AI Chat Loop
+A local loop using Ollama (`qwen2.5:1.5b`) to summarize and explain live kernel retransmission events.
+
+![Local AI Chat](AIDemo1.png)
+
+## Prerequisites
+
+- **Linux** (tested on Debian)
+- `bpftrace`, `ss`, `ip` (`iproute2`), `tc` (`netem` support), and `socat` (for triggering test retransmissions)
+- `python3` and `python3-venv`
+- **Ollama** with the `qwen2.5:1.5b` model pulled (for the local chat script)
+
+### Passwordless `sudo` Setup
+Because the MCP server runs non-interactively over `stdio` without a TTY, configure passwordless `sudo` (`sudo -n`) for the required binaries via `sudo visudo`:
+
+```text
+yourusername ALL=(ALL) NOPASSWD: /usr/bin/bpftrace, /usr/sbin/tc, /usr/bin/ss, /usr/bin/ip
+## How to Run
+
+### Step 1: Create the Project Directory and Virtual Environment
+```bash
+mkdir -p ~/mcp-telemetry && cd ~/mcp-telemetry
+python3 -m venv venv
+source venv/bin/activate
+```
+
+### Step 2: Create `requirements.txt` and Install Dependencies
+```bash
+nano requirements.txt
+```
+
+Add the following line, then save and exit (`Ctrl+O`, `Enter`, `Ctrl+X`):
+
+```text
+mcp<2.0.0
+```
+
+Install the dependency into the virtual environment:
+
+```bash
+pip install -r requirements.txt
+```
+
+### Part 1: The MCP Server (`telemetry_mcp_server.py`)
+1. Test interactively with **MCP Inspector**:
    ```bash
-   sudo -v
+   npx @modelcontextprotocol/inspector /path/to/your/venv/bin/python3 /path/to/your/telemetry_mcp_server.py
+   ```
+2. Or add the server to your Claude Desktop config (`~/.config/Claude/claude_desktop_config.json`):
+   ```json
+   {
+     "mcpServers": {
+       "linux-telemetry": {
+         "command": "/path/to/your/venv/bin/python3",
+         "args": ["/path/to/your/telemetry_mcp_server.py"]
+       }
+     }
+   }
+   ```
 
-2.Run the script:
+### Part 2: The Local AI Chat Script (Ollama)
+1. Make sure Ollama is running and `qwen2.5:1.5b` is pulled (`ollama pull qwen2.5:1.5b`), then start the script:
+   ```bash
+   python3 kernel_ai.py
+   ```
+2. Force a TCP retransmission in another terminal to test detection:
+   ```bash
+   socat - TCP:10.255.255.1:80
+   ```
 
-bash
-python3 kernel_ai.py
-In a new terminal, force some packet loss to trigger the AI:
-
-bash
-curl -o /dev/null http://speedtest.tele2.net/100MB.zip
-(Or use tc to artificially drop packets).
-Example Output
-text
- [Spike detected!] Total Retries: 8
-   - curl -> 195.67.21.10: 8 retries
- Asking AI for analysis...
- [AI Insight] The curl process is experiencing TCP retransmissions to a remote web server. This suggests packet loss on the local Wi-Fi connection, likely due to network congestion or a weak signal.
+## Security and Safety Notes
+- **Targeted `sudo` instead of root:** This project requires `sudo` privileges to attach eBPF probes and manage `tc` rules. Avoid running the full script or server as `root`; use scoped passwordless `sudo` rules for the specific binaries needed.
+- **Loopback-first fault injection:** `simulate_loss_test` defaults to `lo`, clamps loss percentage and duration, and cleans up `tc` rules in a `finally` block. Keep `allow_non_loopback=False` unless deliberately testing another interface.
+- **Read-only inspection:** Socket lookups (`ss`), interface counters (`ip -s link`), retransmission tracing (`bpftrace`), and SQLite history queries (`telemetry.db`) only read telemetry and do not modify network state.
